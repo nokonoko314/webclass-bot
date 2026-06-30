@@ -5,10 +5,17 @@ ID/パスワードの自動入力ではログインできない。そのため `
 事前に手動ログインして保存した `storage_state.json` (Playwright形式のCookie情報)を
 読み込み、それを使ってWebClassのページをHTTPで直接取得する。
 
-抽出対象は各コースの教材一覧ページにある「レポート」種別の教材で、
-「利用可能期間 YYYY/MM/DD HH:MM - YYYY/MM/DD HH:MM」という表記から締切を判定する。
+抽出対象は各コースの教材一覧ページにある「レポート」種別の教材
+(`<section data-contents-id=... data-contents-name=... data-end-date=...>`)で、
+`data-end-date` (UNIXエポック秒) を締切として使う。`data-exec-count` は
+提出回数ではなく単なる閲覧回数(「利用回数」)であることを実機で確認済みのため、
+提出済みかどうかの判定には使用していない。
 提出済みかどうかは教材一覧だけからは判定できないため、現状は
 「期間内かどうか」のみをステータスとして扱う(README記載の既知の制限)。
+
+コースのトップページURLは `/course.php/<id>/login?acs_=...` を返してくる場合があり、
+これは中身が `window.location.href = "..."` だけのJSリダイレクトページなので、
+`_get` 側でこれを検知して実際のURLへ追従する。
 """
 from __future__ import annotations
 
@@ -29,6 +36,8 @@ PERIOD_PATTERN = re.compile(
     r"\s*-\s*"
     r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})\s+(\d{1,2}):(\d{1,2})"
 )
+
+JS_REDIRECT_PATTERN = re.compile(r'window\.location\.href\s*=\s*"([^"]+)"')
 
 
 class SessionNotFoundError(Exception):
@@ -82,7 +91,7 @@ class WebClassClient:
         for name, value in cookies.items():
             self.session.cookies.set(name, value, domain=domain)
 
-    def _get(self, url: str) -> str:
+    def _get(self, url: str, _redirect_depth: int = 0) -> str:
         resp = self.session.get(url, timeout=self.timeout, allow_redirects=True)
         resp.raise_for_status()
         if "login.php" in resp.url or "id=\"username\"" in resp.text:
@@ -90,6 +99,12 @@ class WebClassClient:
                 "WebClassのセッションが切れています。tools/login_helper.py で再ログインし、"
                 "セッションファイルを更新してください。"
             )
+        # 一部のページは中身が window.location.href = "..." だけのJSリダイレクト
+        if len(resp.text) < 500:
+            m = JS_REDIRECT_PATTERN.search(resp.text)
+            if m and _redirect_depth < 5:
+                next_url = urljoin(resp.url, m.group(1))
+                return self._get(next_url, _redirect_depth + 1)
         return resp.text
 
     def fetch_course_links(self) -> list[tuple[str, str]]:
@@ -140,39 +155,45 @@ class WebClassClient:
         results: list[Assignment] = []
         now = datetime.now()
 
-        # 「利用可能期間 ... - ...」というテキストを含む要素ごとに、
-        # 直前にあるリンク(教材タイトル)を対応するタイトルとして扱う。
-        for el in soup.find_all(string=PERIOD_PATTERN):
-            m = PERIOD_PATTERN.search(el)
-            if not m:
+        for section in soup.find_all("section", attrs={"data-contents-id": True}):
+            category_el = section.find(class_="cl-contentsList_categoryLabel")
+            category = category_el.get_text(strip=True) if category_el else ""
+            if category != "レポート":
                 continue
-            g = [int(x) for x in m.groups()]
-            opens_at = datetime(g[0], g[1], g[2], g[3], g[4])
-            due_at = datetime(g[5], g[6], g[7], g[8], g[9])
 
-            container = el.parent
-            title = None
-            link_url = None
-            node = container
-            for _ in range(6):
-                if node is None:
-                    break
-                link = node.find_previous("a") if hasattr(node, "find_previous") else None
-                if link and link.get_text(strip=True):
-                    title = link.get_text(strip=True)
-                    href = link.get("href")
-                    if href:
-                        link_url = urljoin(course_url, href)
-                    break
-                node = node.parent
+            title = section.get("data-contents-name", "").strip()
+            if not title:
+                name_el = section.find(class_="cm-contentsList_contentName")
+                title = name_el.get_text(strip=True) if name_el else ""
             if not title:
                 continue
-            if "レポート" not in (container.get_text(" ", strip=True) if container else "") and \
-               "レポート" not in (title or ""):
-                # レポート系教材以外(資料・SCORM等)は提出物ではないため除外
-                continue
 
-            if now < opens_at:
+            end_date_raw = section.get("data-end-date", "0")
+            due_at = None
+            if end_date_raw and end_date_raw != "0":
+                try:
+                    due_at = datetime.fromtimestamp(int(end_date_raw))
+                except (ValueError, OSError):
+                    due_at = None
+
+            opens_at = None
+            period_text = section.get_text(" ", strip=True)
+            m = PERIOD_PATTERN.search(period_text)
+            if m:
+                g = [int(x) for x in m.groups()]
+                opens_at = datetime(g[0], g[1], g[2], g[3], g[4])
+                if due_at is None:
+                    due_at = datetime(g[5], g[6], g[7], g[8], g[9])
+
+            detail_link = None
+            for a in section.find_all("a"):
+                if a.get_text(strip=True) == "詳細" and a.get("href"):
+                    detail_link = urljoin(course_url, a["href"])
+                    break
+
+            if due_at is None:
+                status = "不明"
+            elif opens_at and now < opens_at:
                 status = "未公開"
             elif now <= due_at:
                 status = "受付中"
@@ -186,7 +207,7 @@ class WebClassClient:
                     opens_at=opens_at,
                     due_at=due_at,
                     status=status,
-                    url=link_url or course_url,
+                    url=detail_link or course_url,
                 )
             )
         return results

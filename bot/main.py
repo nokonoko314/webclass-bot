@@ -153,14 +153,14 @@ async def assignments_cmd(interaction: discord.Interaction):
     if error:
         await interaction.followup.send(error)
         return
-    pending = [a for a in assignments if a.status in ("受付中", "期限切れ")]
+    pending = [a for a in assignments if a.status == "受付中"]
     if not pending:
-        await interaction.followup.send("現在、提出対象の課題は見つかりませんでした。")
+        await interaction.followup.send("現在、受付中の課題は見つかりませんでした。")
         return
     pending.sort(key=lambda a: a.due_at or datetime.max)
     lines = [_format_assignment_line(a) for a in pending[:20]]
     await interaction.followup.send(
-        "**課題一覧**(提出済みかどうかは判定できません。各自WebClassのマイレポートで確認してください)\n"
+        "**受付中の課題一覧**(提出済みかどうかは判定できません。各自WebClassのマイレポートで確認してください)\n"
         + "\n".join(lines)
     )
 
@@ -212,7 +212,7 @@ async def _check_and_notify_guild(guild_id: int, force_reply_interaction: discor
     new_count = 0
     new_lines = []
     for a in assignments:
-        if a.status not in ("受付中", "期限切れ"):
+        if a.status != "受付中":
             continue
         if storage.is_assignment_notified(guild_id, a.key):
             continue
