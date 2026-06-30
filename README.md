@@ -51,24 +51,39 @@ ID/パスワードを直接フォームに入力する方式では認証でき�
 
 ## 2. デプロイ方法
 
-### A. Docker(推奨)
+データの永続化方法が2通りあります。**`DATABASE_URL` を設定するとPostgreSQL(Supabase等)に、
+未設定ならローカルファイル(`data/`)に保存**されます。Koyebのように永続ディスクのない
+ホスティングを使う場合は必ずPostgreSQLを使ってください。
+
+### A. Koyeb + Supabase(永続ディスク不要・カード原則不要・推奨)
+
+1. [Supabase](https://supabase.com/)で無料アカウント作成 → 「New Project」でプロジェクトを作成
+2. プロジェクトの `Settings > Database` から接続文字列(URI形式、`postgresql://...`)をコピー
+3. [Koyeb](https://www.koyeb.com/)で無料アカウント作成 → 「Create Web Service」→ GitHubでこのリポジトリを選択
+4. ビルド方法は `Dockerfile` を選択
+5. 環境変数(Environment Variables)に以下を設定
+   - `DISCORD_TOKEN`
+   - `WEBCLASS_BASE_URL`
+   - `DATABASE_URL` (Supabaseの接続文字列)
+   - `CHECK_INTERVAL_MINUTES` / `DAILY_NOTIFY_TIME` / `TZ` (任意)
+6. ポートは `8000` を指定してデプロイ(ヘルスチェック応答用。Botの実体はDiscordゲートウェイで常時接続)
+
+### B. Docker(自分のPCやVPSで常時起動)
 
 ```bash
 git clone <このリポジトリ>
 cd webclass_bot
 cp .env.example .env
-# .env を編集して DISCORD_TOKEN, WEBCLASS_BASE_URL を設定
+# .env を編集して DISCORD_TOKEN, WEBCLASS_BASE_URL を設定(DATABASE_URLは空のままでOK、ローカルファイルに保存される)
 docker compose up -d --build
 ```
 
-### B. Railway / Renderなど
+### C. Oracle Cloud Always Free / 他のVPS
 
-1. このリポジトリをフォークしてサービス側に接続
-2. `Dockerfile` を使ったデプロイを選択
-3. 環境変数に `.env.example` の内容を設定
-4. `data` ディレクトリ用に永続ボリュームを設定(設定しないと再デプロイ時にセッション情報が消えます)
+1. このリポジトリをVMにclone
+2. 上記Bと同じ手順(`DATABASE_URL`は空のままでローカル永続化、VMのディスクなので再起動しても消えません)
 
-### C. ローカル/VPSでPython直接実行
+### D. ローカルでPython直接実行
 
 ```bash
 python -m venv .venv

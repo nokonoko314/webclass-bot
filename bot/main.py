@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
+import threading
 from datetime import datetime, time as dtime
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Optional
 
 import discord
@@ -23,6 +26,26 @@ DISCORD_TOKEN = os.environ.get("DISCORD_TOKEN", "")
 WEBCLASS_BASE_URL = os.environ.get("WEBCLASS_BASE_URL", "https://webclass.kosen-k.go.jp/webclass")
 CHECK_INTERVAL_MINUTES = int(os.environ.get("CHECK_INTERVAL_MINUTES", "30"))
 DAILY_NOTIFY_TIME = os.environ.get("DAILY_NOTIFY_TIME", "07:30")
+HEALTHCHECK_PORT = int(os.environ.get("PORT", "8000"))
+
+
+class _HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args):  # noqa: D401
+        pass
+
+
+def _start_healthcheck_server():
+    """KoyebなどWebサービス前提のホスティング向けに、HTTPヘルスチェックに応答するだけのサーバーを立てる。"""
+    server = HTTPServer(("0.0.0.0", HEALTHCHECK_PORT), _HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    log.info("Healthcheck server listening on :%s", HEALTHCHECK_PORT)
 
 intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!webclass-unused!", intents=intents)
@@ -42,7 +65,7 @@ async def _fetch_assignments_for_guild(guild_id: int) -> tuple[list[Assignment],
         )
 
     try:
-        client = WebClassClient(WEBCLASS_BASE_URL, cfg.session_path)
+        client = WebClassClient(WEBCLASS_BASE_URL, cfg.session_data)
         assignments = await asyncio.to_thread(client.fetch_assignments)
     except (SessionNotFoundError, SessionExpiredError) as e:
         return [], str(e)
@@ -90,14 +113,16 @@ async def login_cmd(interaction: discord.Interaction, session_file: discord.Atta
         return
 
     content = await session_file.read()
-    storage.save_session_file(interaction.guild_id, content)
-
-    cfg = storage.get_guild_config(interaction.guild_id)
     try:
-        client = WebClassClient(WEBCLASS_BASE_URL, cfg.session_path)
+        session_data = json.loads(content.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        await interaction.followup.send("JSONとして読み込めませんでした。正しいファイルか確認してください。", ephemeral=True)
+        return
+
+    try:
+        client = WebClassClient(WEBCLASS_BASE_URL, session_data)
         await asyncio.to_thread(client.fetch_assignments)
     except (SessionNotFoundError, SessionExpiredError) as e:
-        storage.clear_session_file(interaction.guild_id)
         await interaction.followup.send(f"セッションの検証に失敗しました: {e}", ephemeral=True)
         return
     except Exception as e:  # noqa: BLE001
@@ -105,6 +130,7 @@ async def login_cmd(interaction: discord.Interaction, session_file: discord.Atta
         await interaction.followup.send(f"セッションの検証中にエラーが発生しました: {e}", ephemeral=True)
         return
 
+    storage.save_session_data(interaction.guild_id, session_data)
     await interaction.followup.send(
         "セッションを登録し、有効であることを確認しました。\n"
         "通知先チャンネルを `/set_channel` で設定してください。",
@@ -267,6 +293,7 @@ async def daily_notify_loop():
 def main():
     if not DISCORD_TOKEN:
         raise SystemExit("DISCORD_TOKEN が設定されていません。.env を確認してください。")
+    _start_healthcheck_server()
     bot.run(DISCORD_TOKEN)
 
 

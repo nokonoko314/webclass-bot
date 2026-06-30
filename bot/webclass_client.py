@@ -62,27 +62,31 @@ class Assignment:
         return f"{self.course_name}::{self.title}::{self.due_at}"
 
 
-def load_cookies_from_storage_state(path: Path, domain_substring: str) -> dict[str, str]:
-    if not path.exists():
-        raise SessionNotFoundError(f"セッションファイルが見つかりません: {path}")
-    data = json.loads(path.read_text(encoding="utf-8"))
+def load_cookies_from_storage_state_data(data: dict, domain_substring: str) -> dict[str, str]:
     cookies = {}
     for c in data.get("cookies", []):
         if domain_substring in c.get("domain", ""):
             cookies[c["name"]] = c["value"]
     if not cookies:
         raise SessionNotFoundError(
-            f"セッションファイルに {domain_substring} 向けのCookieが含まれていません。"
+            f"セッションデータに {domain_substring} 向けのCookieが含まれていません。"
         )
     return cookies
 
 
+def load_cookies_from_storage_state(path: Path, domain_substring: str) -> dict[str, str]:
+    if not path.exists():
+        raise SessionNotFoundError(f"セッションファイルが見つかりません: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return load_cookies_from_storage_state_data(data, domain_substring)
+
+
 class WebClassClient:
-    def __init__(self, base_url: str, session_file: Path, timeout: int = 20):
+    def __init__(self, base_url: str, session_data: dict, timeout: int = 20):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         domain = self.base_url.split("//", 1)[-1].split("/", 1)[0]
-        cookies = load_cookies_from_storage_state(session_file, domain)
+        cookies = load_cookies_from_storage_state_data(session_data, domain)
 
         self.session = requests.Session()
         self.session.headers.update(
